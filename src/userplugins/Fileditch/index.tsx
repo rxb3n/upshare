@@ -1,20 +1,21 @@
 /*
-* Vencord, a modification for Discord's desktop app
-* Copyright (c) 2024 Vendicated and contributors
-* SPDX-License-Identifier: GPL-3.0-or-later
-*/
+ * Vencord, a modification for Discord's desktop app
+ * Copyright (c) 2024 Vendicated and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+import "./style.css";
 
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
+import { Menu } from "@webpack/common";
 import definePlugin, { OptionType } from "@utils/types";
 import {
     Constants,
-    Menu,
     RestAPI,
     SelectedChannelStore,
     showToast,
-    SnowflakeUtils,
-    Toasts
+    SnowflakeUtils
 } from "@webpack/common";
 
 const DISCORD_SIZE_LIMIT = 20 * 1024 * 1024;
@@ -43,25 +44,18 @@ const activeUploads = new Map<number, UploadEntry>();
 let overlayEl: HTMLDivElement | null = null;
 let overlayClickBound = false;
 
+const ICONS = {
+    uploading: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3 6 9h4v8h4V9h4Z"/></svg>',
+    success: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m9 16.2-3.5-3.5L4 14.2 9 19l11-11-1.4-1.4Z"/></svg>',
+    error: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-2h2Zm0-4h-2V7h2Z"/></svg>',
+    canceled: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm3.5 12.1-1.4 1.4L12 13.4l-2.1 2.1-1.4-1.4L10.6 12 8.5 9.9l1.4-1.4L12 10.6l2.1-2.1 1.4 1.4L13.4 12Z"/></svg>',
+    close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m6.7 5.3 5.3 5.29 5.3-5.3 1.4 1.42-5.29 5.3 5.3 5.29-1.42 1.4-5.3-5.29-5.29 5.3-1.4-1.42 5.29-5.3-5.3-5.29Z"/></svg>'
+};
+
 function getOrCreateOverlay(): HTMLDivElement {
     if (!overlayEl || !document.body.contains(overlayEl)) {
         overlayEl = document.createElement("div");
         overlayEl.id = "r2-upload-overlay";
-
-        Object.assign(overlayEl.style, {
-            position: "fixed",
-            bottom: "80px",
-            right: "16px",
-            zIndex: "9999",
-            display: "flex",
-            flexDirection: "column",
-            gap: "8px",
-            minWidth: "260px",
-            maxWidth: "320px",
-            fontFamily: "sans-serif",
-            pointerEvents: "none"
-        });
-
         document.body.appendChild(overlayEl);
         overlayClickBound = false;
     }
@@ -87,37 +81,42 @@ function renderOverlay() {
     for (const u of activeUploads.values()) {
         const card = document.createElement("div");
 
-        Object.assign(card.style, {
-            background: "var(--background-floating, #18191c)",
-            border: "1px solid var(--background-modifier-accent, #4f545c)",
-            borderRadius: "8px",
-            padding: "10px 14px",
-            boxShadow: "0 4px 16px rgba(0, 0, 0, 0.4)",
-            color: "var(--text-normal, #dcddde)",
-            fontSize: "13px",
-            pointerEvents: "auto"
-        });
+        const stateClass = u.canceled
+            ? "vc-fdu-card--canceled"
+            : u.progress === -1
+                ? "vc-fdu-card--error"
+                : u.progress >= 100
+                    ? "vc-fdu-card--success"
+                    : "vc-fdu-card--uploading";
 
-        const icon = u.canceled ? "🚫" : u.progress === -1 ? "❌" : u.progress >= 100 ? "✅" : "⏫";
-        const label = u.canceled
-            ? "Upload canceled"
+        card.className = `vc-fdu-card ${stateClass}`;
+
+        const icon = u.canceled
+            ? ICONS.canceled
+            : u.progress === -1
+                ? ICONS.error
+                : u.progress >= 100
+                    ? ICONS.success
+                    : ICONS.uploading;
+
+        const status = u.canceled
+            ? "Canceled"
             : u.progress === -1
                 ? "Upload failed"
                 : u.progress >= 100
-                    ? "Finishing..."
+                    ? "Upload complete"
                     : `Uploading... ${u.progress}%`;
 
         const showCancel = !u.canceled && u.progress > -1 && u.progress < 100;
 
         card.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-        <strong style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px;" title="${u.filename}">
-          ${icon} ${u.filename}
-        </strong>
-        ${showCancel ? `<button data-cancel-id="${u.id}" style="background: none; border: none; color: #ed4245; cursor: pointer; font-weight: bold; font-size: 12px; padding: 2px 6px;">Cancel</button>` : ""}
-      </div>
-      <div style="color: var(--text-muted, #a3a6aa); margin-bottom: 6px;">${label}</div>
-    `;
+            <div class="vc-fdu-icon">${icon}</div>
+            <div class="vc-fdu-copy">
+                <span class="vc-fdu-title">${u.filename}</span>
+                <span class="vc-fdu-status">${status}</span>
+            </div>
+            ${showCancel ? `<button class="vc-fdu-cancel" data-cancel-id="${u.id}" aria-label="Cancel upload">${ICONS.close}</button>` : ""}
+        `;
 
         overlay.appendChild(card);
     }
@@ -238,10 +237,10 @@ async function handleFiles(files: File[], channelId: string, forceUploadAll = fa
     const oversizedFiles = candidateFiles.filter(file => file.size > R2_SIZE_LIMIT);
 
     if (oversizedFiles.length) {
-        showToast(
-            `Skipped ${oversizedFiles.length} file(s) larger than 5 GB (R2 limit).`,
-            Toasts.Type.FAILURE
-        );
+        showToast({
+            text: `Skipped ${oversizedFiles.length} file(s) larger than 5 GB (R2 limit).`,
+            variant: "critical"
+        });
     }
 
     const validFiles = candidateFiles.filter(file => file.size <= R2_SIZE_LIMIT);
@@ -261,7 +260,7 @@ async function handleFiles(files: File[], channelId: string, forceUploadAll = fa
             await RestAPI.post({
                 url: Constants.Endpoints.MESSAGES(channelId),
                 body: {
-                    content: content,
+                    content,
                     channel_id: channelId,
                     nonce: SnowflakeUtils.fromTimestamp(Date.now()),
                     tts: false
@@ -272,11 +271,10 @@ async function handleFiles(files: File[], channelId: string, forceUploadAll = fa
         } catch (error) {
             if (isAbortError(error)) {
                 markCanceled(id);
-                showToast(`Upload of ${file.name} canceled.`, Toasts.Type.MESSAGE);
             } else {
                 console.error("[R2Upload]", error);
                 finishUpload(id, true);
-                showToast(`Upload failed: ${(error as Error).message}`, Toasts.Type.FAILURE);
+                showToast({ text: `Upload failed: ${(error as Error).message}`, variant: "critical" });
             }
         }
     }
@@ -303,7 +301,7 @@ function triggerFileUpload() {
     document.body.removeChild(input);
 }
 
-const ctxMenuPatch: NavContextMenuPatchCallback = (children) => {
+const ctxMenuPatch: NavContextMenuPatchCallback = children => {
     if (!Array.isArray(children)) return;
 
     const alreadyAdded = children.some((child: any) => child?.props?.id === "upload-big-file");
@@ -322,7 +320,7 @@ const ctxMenuPatch: NavContextMenuPatchCallback = (children) => {
 
 export default definePlugin({
     name: "FileditchUpload",
-    description: "upload big big file",
+    description: "Uploads large files (up to 5GB) to Cloudflare R2 when exceeding Discord's limit",
     authors: [{ name: "Kirk", id: 0n }],
     settings,
 
