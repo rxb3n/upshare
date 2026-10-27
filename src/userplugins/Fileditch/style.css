@@ -1,0 +1,180 @@
+/*
+ * Vencord, a modification for Discord's desktop app
+ * Copyright (c) 2024 Vendicated and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#r2-upload-overlay {
+    position: fixed;
+    bottom: 80px;
+    right: 16px;
+    z-index: 9999;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 280px;
+    max-width: 340px;
+    pointer-events: none;
+}
+
+.vc-fdu-card {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 48px;
+    padding: 0 10px 0 14px;
+    overflow: hidden;
+    border: 1px solid var(--border-subtle, var(--background-modifier-accent, #4f545c));
+    border-radius: var(--radius-md, 10px);
+    background: var(--background-surface-high, var(--background-floating, #18191c));
+    box-shadow: var(--shadow-low, 0 4px 16px rgba(0, 0, 0, 0.4));
+    color: var(--text-default, var(--text-normal, #dcddde));
+    font-family: var(--font-primary, sans-serif);
+    pointer-events: auto;
+    animation: vc-fdu-enter 180ms ease-out;
+}
+
+.vc-fdu-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 3px;
+    background: var(--brand-500, #5865f2);
+}
+
+.vc-fdu-card--success::before {
+    background: #3ba55c;
+}
+
+.vc-fdu-card--error::before {
+    background: #ed4245;
+}
+
+.vc-fdu-card--canceled::before {
+    background: #747f8d;
+}
+
+.vc-fdu-icon {
+    position: relative;
+    display: grid;
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--brand-500, #5865f2) 18%, transparent);
+    color: var(--brand-500, #5865f2);
+}
+
+.vc-fdu-card--success .vc-fdu-icon {
+    background: color-mix(in srgb, #3ba55c 18%, transparent);
+    color: #3ba55c;
+}
+
+.vc-fdu-card--error .vc-fdu-icon {
+    background: color-mix(in srgb, #ed4245 18%, transparent);
+    color: #ed4245;
+}
+
+.vc-fdu-card--canceled .vc-fdu-icon {
+    background: color-mix(in srgb, #747f8d 18%, transparent);
+    color: #747f8d;
+}
+
+.vc-fdu-card--uploading .vc-fdu-icon::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border: 2px solid color-mix(in srgb, var(--brand-500, #5865f2) 45%, transparent);
+    border-radius: 50%;
+    animation: vc-fdu-pulse 1.4s ease-out infinite;
+}
+
+.vc-fdu-icon svg {
+    width: 16px;
+    height: 16px;
+}
+
+.vc-fdu-copy {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: flex-start;
+    line-height: 1.2;
+}
+
+.vc-fdu-title,
+.vc-fdu-status {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-fdu-title {
+    color: var(--text-default, var(--text-normal, #dcddde));
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.vc-fdu-status {
+    color: var(--text-muted, #a3a6aa);
+    font-size: 11px;
+}
+
+.vc-fdu-cancel {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: none;
+    color: var(--interactive-normal, #b9bbbe);
+    cursor: pointer;
+}
+
+.vc-fdu-cancel:hover {
+    background: var(--background-modifier-hover, rgba(255, 255, 255, 0.1));
+    color: var(--interactive-hover, #dcddde);
+}
+
+.vc-fdu-cancel svg {
+    width: 12px;
+    height: 12px;
+}
+
+@keyframes vc-fdu-enter {
+    from {
+        opacity: 0;
+        transform: translateY(6px) scale(.98);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes vc-fdu-pulse {
+    from {
+        opacity: .65;
+        transform: scale(.85);
+    }
+
+    to {
+        opacity: 0;
+        transform: scale(1.25);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vc-fdu-card,
+    .vc-fdu-card--uploading .vc-fdu-icon::after {
+        animation: none;
+    }
+}
