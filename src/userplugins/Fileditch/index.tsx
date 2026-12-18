@@ -11,11 +11,13 @@ import { definePluginSettings } from "@api/Settings";
 import { Menu } from "@webpack/common";
 import definePlugin, { OptionType } from "@utils/types";
 import {
+    ChannelStore,
     Constants,
     RestAPI,
     SelectedChannelStore,
     showToast,
-    SnowflakeUtils
+    SnowflakeUtils,
+    UserStore
 } from "@webpack/common";
 
 const DISCORD_SIZE_LIMIT = 20 * 1024 * 1024;
@@ -34,15 +36,71 @@ const settings = definePluginSettings({
 interface UploadEntry {
     id: number;
     filename: string;
+    target: string;
     progress: number;
     canceled: boolean;
     abort?: () => void;
+    loadedBytes: number;
+    totalBytes: number;
+    bytesPerSec: number;
+    phase: "preparing" | "uploading" | "finishing";
+}
+
+interface UploadCardRefs {
+    root: HTMLDivElement;
+    stateClass: string;
+    icon: HTMLDivElement;
+    title: HTMLSpanElement;
+    target: HTMLSpanElement;
+    status: HTMLSpanElement;
+    cancel: HTMLButtonElement;
+    progress: HTMLDivElement;
+    progressBar: HTMLDivElement;
+}
+
+function formatBytes(bytes: number): string {
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${Math.max(0, Math.round(bytes))} B`;
 }
 
 let uploadCounter = 0;
 const activeUploads = new Map<number, UploadEntry>();
+const uploadCards = new Map<number, UploadCardRefs>();
 let overlayEl: HTMLDivElement | null = null;
 let overlayClickBound = false;
+
+function getUploadTargetLabel(channelId: string): string {
+    const channel = ChannelStore.getChannel(channelId);
+    if (!channel) return "Unknown channel";
+
+    // DM
+    if (channel.type === 1) {
+        const userId = channel.recipients?.[0];
+        const user = userId ? UserStore.getUser(userId) : null;
+        const name = user?.globalName || user?.username;
+        return name ? `@${name}` : "Direct Message";
+    }
+
+    // Group DM
+    if (channel.type === 3) {
+        const names = (channel.recipients ?? [])
+            .map(id => {
+                const user = UserStore.getUser(id);
+                return user?.globalName || user?.username;
+            })
+            .filter((name): name is string => Boolean(name));
+        return names.length ? names.join(", ") : channel.name || "Group DM";
+    }
+
+    if (channel.name) return `#${channel.name}`;
+    return "Unknown channel";
+}
+
+function setText(el: HTMLElement, text: string) {
+    if (el.textContent !== text) el.textContent = text;
+}
 
 const ICONS = {
     uploading: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3 6 9h4v8h4V9h4Z"/></svg>',
@@ -58,6 +116,7 @@ function getOrCreateOverlay(): HTMLDivElement {
         overlayEl.id = "r2-upload-overlay";
         document.body.appendChild(overlayEl);
         overlayClickBound = false;
+        uploadCards.clear();
     }
 
     if (!overlayClickBound) {
@@ -74,12 +133,57 @@ function getOrCreateOverlay(): HTMLDivElement {
     return overlayEl;
 }
 
+function createUploadCard(u: UploadEntry): UploadCardRefs {
+    const root = document.createElement("div");
+    root.className = "vc-fdu-card vc-fdu-card--uploading";
+    root.innerHTML = `
+        <div class="vc-fdu-icon">${ICONS.uploading}</div>
+        <div class="vc-fdu-copy">
+            <span class="vc-fdu-title"></span>
+            <span class="vc-fdu-target"></span>
+            <span class="vc-fdu-status"></span>
+        </div>
+        <button class="vc-fdu-cancel" data-cancel-id="${u.id}" aria-label="Cancel upload">${ICONS.close}</button>
+        <div class="vc-fdu-progress"><div class="vc-fdu-progress-bar"></div></div>
+    `;
+
+    const refs: UploadCardRefs = {
+        root,
+        stateClass: "vc-fdu-card--uploading",
+        icon: root.querySelector(".vc-fdu-icon")!,
+        title: root.querySelector(".vc-fdu-title")!,
+        target: root.querySelector(".vc-fdu-target")!,
+        status: root.querySelector(".vc-fdu-status")!,
+        cancel: root.querySelector(".vc-fdu-cancel")!,
+        progress: root.querySelector(".vc-fdu-progress")!,
+        progressBar: root.querySelector(".vc-fdu-progress-bar")!
+    };
+
+    refs.title.textContent = u.filename;
+    refs.target.textContent = `To ${u.target}`;
+    refs.target.title = u.target;
+    refs.progressBar.style.width = "0%";
+
+    return refs;
+}
+
 function renderOverlay() {
     const overlay = getOrCreateOverlay();
-    overlay.innerHTML = "";
+
+    for (const [id, refs] of uploadCards) {
+        if (!activeUploads.has(id)) {
+            refs.root.remove();
+            uploadCards.delete(id);
+        }
+    }
 
     for (const u of activeUploads.values()) {
-        const card = document.createElement("div");
+        let refs = uploadCards.get(u.id);
+        if (!refs) {
+            refs = createUploadCard(u);
+            uploadCards.set(u.id, refs);
+            overlay.appendChild(refs.root);
+        }
 
         const stateClass = u.canceled
             ? "vc-fdu-card--canceled"
@@ -89,51 +193,95 @@ function renderOverlay() {
                     ? "vc-fdu-card--success"
                     : "vc-fdu-card--uploading";
 
-        card.className = `vc-fdu-card ${stateClass}`;
+        if (refs.stateClass !== stateClass) {
+            refs.root.classList.remove(refs.stateClass);
+            refs.root.classList.add(stateClass);
+            refs.stateClass = stateClass;
 
-        const icon = u.canceled
-            ? ICONS.canceled
-            : u.progress === -1
-                ? ICONS.error
-                : u.progress >= 100
-                    ? ICONS.success
-                    : ICONS.uploading;
+            refs.icon.innerHTML = u.canceled
+                ? ICONS.canceled
+                : u.progress === -1
+                    ? ICONS.error
+                    : u.progress >= 100
+                        ? ICONS.success
+                        : ICONS.uploading;
+        }
 
-        const status = u.canceled
-            ? "Canceled"
-            : u.progress === -1
-                ? "Upload failed"
-                : u.progress >= 100
-                    ? "Upload complete"
-                    : `Uploading... ${u.progress}%`;
+        let status: string;
+        if (u.canceled) {
+            status = "Canceled";
+        } else if (u.progress === -1) {
+            status = "Upload failed";
+        } else if (u.progress >= 100) {
+            status = "Upload complete";
+        } else if (u.phase === "finishing") {
+            status = "Finalizing upload...";
+        } else if (u.phase === "uploading") {
+            const parts = [
+                `${Math.floor(u.progress)}%`,
+                `${formatBytes(u.loadedBytes)} / ${formatBytes(u.totalBytes)}`
+            ];
+            if (u.bytesPerSec > 0) parts.push(`${formatBytes(u.bytesPerSec)}/s`);
+            status = parts.join(" · ");
+        } else {
+            status = "Preparing upload...";
+        }
+
+        setText(refs.title, u.filename);
+        setText(refs.target, `To ${u.target}`);
+        setText(refs.status, status);
 
         const showCancel = !u.canceled && u.progress > -1 && u.progress < 100;
+        refs.cancel.style.display = showCancel ? "" : "none";
 
-        card.innerHTML = `
-            <div class="vc-fdu-icon">${icon}</div>
-            <div class="vc-fdu-copy">
-                <span class="vc-fdu-title">${u.filename}</span>
-                <span class="vc-fdu-status">${status}</span>
-            </div>
-            ${showCancel ? `<button class="vc-fdu-cancel" data-cancel-id="${u.id}" aria-label="Cancel upload">${ICONS.close}</button>` : ""}
-        `;
-
-        overlay.appendChild(card);
+        const showProgressBar = !u.canceled && u.progress > -1 && u.progress < 100;
+        refs.progress.style.display = showProgressBar ? "" : "none";
+        if (showProgressBar) {
+            const width = `${Math.min(100, Math.max(0, u.progress))}%`;
+            if (refs.progressBar.style.width !== width) refs.progressBar.style.width = width;
+        }
     }
 }
 
-function addUpload(filename: string): number {
+function addUpload(filename: string, totalBytes: number, target: string): number {
     const id = ++uploadCounter;
-    activeUploads.set(id, { id, filename, progress: 0, canceled: false });
+    activeUploads.set(id, {
+        id,
+        filename,
+        target,
+        progress: 0,
+        canceled: false,
+        loadedBytes: 0,
+        totalBytes,
+        bytesPerSec: 0,
+        phase: "preparing"
+    });
     renderOverlay();
     return id;
 }
 
-function updateUpload(id: number, progress: number) {
+function updateUploadProgress(id: number, loadedBytes: number, totalBytes: number, bytesPerSec: number) {
+    const upload = activeUploads.get(id);
+    if (!upload || upload.canceled || upload.phase === "finishing") return;
+
+    upload.phase = "uploading";
+    upload.loadedBytes = loadedBytes;
+    upload.totalBytes = totalBytes || upload.totalBytes;
+    upload.bytesPerSec = bytesPerSec;
+    upload.progress = upload.totalBytes > 0
+        ? Math.min(99, (loadedBytes / upload.totalBytes) * 100)
+        : 0;
+    renderOverlay();
+}
+
+function markUploadFinishing(id: number) {
     const upload = activeUploads.get(id);
     if (!upload || upload.canceled) return;
 
-    upload.progress = progress;
+    upload.phase = "finishing";
+    upload.bytesPerSec = 0;
+    upload.loadedBytes = upload.totalBytes;
+    upload.progress = 99;
     renderOverlay();
 }
 
@@ -190,8 +338,7 @@ function isAbortError(error: unknown): boolean {
 
 async function uploadFile(
     file: File,
-    id: number,
-    onProgress: (progress: number) => void
+    id: number
 ): Promise<string> {
     const helper = getNativeHelper();
     if (!helper) {
@@ -213,18 +360,63 @@ async function uploadFile(
     }
 
     const buffer = await file.arrayBuffer();
-    onProgress(10);
 
-    const url = await helper.uploadToR2(
-        buffer,
-        file.name,
-        file.type,
-        apiUrl,
-        uploadId
-    );
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
+    let started = false;
+    let lastLoaded = 0;
+    let lastTime = 0;
+    let smoothedSpeed = 0;
 
-    onProgress(95);
-    return url as string;
+    if (typeof helper.getUploadProgress === "function") {
+        pollTimer = setInterval(async () => {
+            try {
+                const progress = await helper.getUploadProgress(uploadId);
+                if (!progress?.started) return;
+
+                const now = performance.now();
+                if (!started) {
+                    started = true;
+                    lastLoaded = progress.current;
+                    lastTime = now;
+                }
+
+                const dt = (now - lastTime) / 1000;
+                const delta = progress.current - lastLoaded;
+                if (dt > 0 && delta > 0) {
+                    const instantSpeed = delta / dt;
+                    smoothedSpeed = smoothedSpeed > 0
+                        ? smoothedSpeed * 0.65 + instantSpeed * 0.35
+                        : instantSpeed;
+                    lastLoaded = progress.current;
+                    lastTime = now;
+                }
+
+                updateUploadProgress(
+                    id,
+                    progress.current,
+                    progress.total || file.size,
+                    smoothedSpeed
+                );
+            } catch {
+                // Ignore transient polling errors during upload teardown
+            }
+        }, 250);
+    }
+
+    try {
+        const url = await helper.uploadToR2(
+            buffer,
+            file.name,
+            file.type,
+            apiUrl,
+            uploadId
+        );
+
+        markUploadFinishing(id);
+        return url as string;
+    } finally {
+        if (pollTimer !== undefined) clearInterval(pollTimer);
+    }
 }
 
 async function handleFiles(files: File[], channelId: string, forceUploadAll = false) {
@@ -244,12 +436,13 @@ async function handleFiles(files: File[], channelId: string, forceUploadAll = fa
     }
 
     const validFiles = candidateFiles.filter(file => file.size <= R2_SIZE_LIMIT);
+    const target = getUploadTargetLabel(channelId);
 
     for (const file of validFiles) {
-        const id = addUpload(file.name);
+        const id = addUpload(file.name, file.size, target);
 
         try {
-            const uploadedUrl = await uploadFile(file, id, progress => updateUpload(id, progress));
+            const uploadedUrl = await uploadFile(file, id);
 
             const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
             const isVideo = file.type.startsWith("video/") || VIDEO_EXTENSIONS.has(ext);
@@ -329,6 +522,7 @@ export default definePlugin({
     },
 
     _onDrop: null as ((e: DragEvent) => void) | null,
+    _onPaste: null as ((e: ClipboardEvent) => void) | null,
     _observer: null as MutationObserver | null,
 
     _patchFileInput(input: HTMLInputElement) {
@@ -378,6 +572,34 @@ export default definePlugin({
 
         window.addEventListener("drop", this._onDrop, { capture: true });
 
+        this._onPaste = (e: ClipboardEvent) => {
+            const clipboard = e.clipboardData;
+            if (!clipboard) return;
+
+            let files = Array.from(clipboard.files ?? []);
+            if (!files.length && clipboard.items?.length) {
+                files = Array.from(clipboard.items)
+                    .filter(item => item.kind === "file")
+                    .map(item => item.getAsFile())
+                    .filter((file): file is File => file instanceof File);
+            }
+
+            if (!files.length) return;
+
+            const largeFiles = files.filter(file => file.size > DISCORD_SIZE_LIMIT);
+            if (!largeFiles.length) return;
+
+            e.stopImmediatePropagation();
+            e.preventDefault();
+
+            const channelId = SelectedChannelStore.getChannelId();
+            if (!channelId) return;
+
+            void handleFiles(largeFiles, channelId, false);
+        };
+
+        window.addEventListener("paste", this._onPaste, { capture: true });
+
         this._observer = new MutationObserver(mutations => {
             for (const mutation of mutations) {
                 for (const node of Array.from(mutation.addedNodes)) {
@@ -409,13 +631,19 @@ export default definePlugin({
             window.removeEventListener("drop", this._onDrop, { capture: true });
         }
 
+        if (this._onPaste) {
+            window.removeEventListener("paste", this._onPaste, { capture: true });
+        }
+
         this._observer?.disconnect();
         this._observer = null;
         this._onDrop = null;
+        this._onPaste = null;
 
         overlayEl?.remove();
         overlayEl = null;
         overlayClickBound = false;
         activeUploads.clear();
+        uploadCards.clear();
     }
 });
