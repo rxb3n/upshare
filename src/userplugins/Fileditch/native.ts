@@ -102,6 +102,25 @@ export async function uploadToR2(
     }
 }
 
+export async function getUploadProgress(
+    _: IpcMainInvokeEvent,
+    uploadId: string
+): Promise<{ started: boolean; current: number; total: number; } | null> {
+    const req = activeRequests.get(uploadId);
+    if (!req) return null;
+
+    try {
+        const progress = req.getUploadProgress();
+        return {
+            started: progress.started,
+            current: progress.current,
+            total: progress.total
+        };
+    } catch {
+        return null;
+    }
+}
+
 export async function cancelUpload(
     _: IpcMainInvokeEvent,
     uploadId: string
